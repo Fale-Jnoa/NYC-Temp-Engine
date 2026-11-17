@@ -63,3 +63,35 @@ early enough to matter for Kalshi KXHIGHNY?
   reveal falls from 241 to **92 min** (IQR 51-146; 69% of hidden-peak days >= 60 min); first reveal is the 20:15Z
   DSM on 48% of hidden-peak days, a 6-hour max group on 43%. Step 2 still passes (threshold 30 min). Thresholds
   unchanged. Practical window for a station layer: from the true peak (median ~13h local) to the next DSM.
+
+## Results
+
+**Step 5, official run, 2026-11-16** (`research/pws_study/step5.py --rebuild`, code as committed in 1527b6d, all
+eight stations: 1796, 1596, 1686, 1421, 270 from 2023-11; 2087, 2109, 758 from 2025-03). 106,894 decision rows over
+1,102 days; test year 2026 = 319 days.
+
+| Gate | Result | Needed | Verdict |
+|---|---|---|---|
+| 1. Nowcast MAE at 13-15h (n=8,790) | persistence 0.77, old bias method 0.77, stations' change since :51 **0.62 F** | 0.20 better than old | **FAIL** (0.15) |
+| 2. Brier, P(high >= public +1/+2), 12-20h | public-only 0.1009, with stations **0.0955** (-5.4%, CI [-0.0080, -0.0029]) | -20%, CI < 0 | **FAIL** |
+| 3. Calibration, worst decile gap | 0.094 | <= 0.10 | PASS |
+| 4. Market check | no minute-level Kalshi history | | untested |
+
+**Recommendation: no.** Do not build the live station layer. The stations help a little and the
+improvement is real (the CI excludes 0), but it is about a quarter of the pre-registered bar. The preliminary
+run with four stations gave the same answer (-5.4%), so the four added stations contributed nothing measurable.
+
+**Diagnostic (not a gate, chosen after the gate results).** `research/pws_study/diag_hidden.py`, test 2026, rows by
+the true state at the decision time:
+
+| State at decision time | Rows | Mean P public -> stations | Brier public -> stations |
+|---|---|---|---|
+| A. Official 5-min average already reached the edge, public doesn't show it | 9,330 | 0.717 -> 0.732 | 0.152 -> 0.150 |
+| B. Will reach the edge later | 10,898 | 0.653 -> 0.647 | 0.203 -> 0.212 |
+| C. Never reaches the edge | 39,172 | 0.134 -> 0.115 | 0.060 -> 0.049 |
+
+The idea behind the study was case A: spotting a hidden peak that has already happened. The stations barely move
+that probability (+0.015 on average; rows above 0.9 go from 36% to 43%). Almost all of the Brier gain comes from case C:
+ruling out a higher bracket that never comes (false alarms at p >= 0.7 drop from 4.2% to 2.9%). The likely reason:
+a 5-minute average 0.5-1 F above the hourly reading is within the station-to-KNYC noise, so the stations can't
+resolve it.
