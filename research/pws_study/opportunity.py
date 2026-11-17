@@ -83,6 +83,14 @@ def main() -> None:
     w0 = {d: pd.Timestamp(d, tz="UTC") + pd.Timedelta(hours=5) for d in days}
     r = rows[rows["valid"].notna()].copy()
     r["D"] = climate_day(r["valid"])
+    # ASOS daily summary messages: intraday max-so-far issued ~20:15Z and ~21:15Z
+    # (valid through 15:00 / 16:00 LST), final ~05:15Z next day. Counted as public
+    # 10 minutes after the WMO header time.
+    dsm = pd.read_csv(ROOT / "data" / "pws" / "dsm.csv", parse_dates=["issued_utc"])
+    dsm["climate_date"] = pd.to_datetime(dsm["climate_date"]).dt.date
+    dsm["avail"] = pd.to_datetime(dsm["issued_utc"], utc=True) + pd.Timedelta(minutes=10)
+    dsm["label"] = dsm["valid_through_lst"].map(lambda v: "final DSM" if pd.isna(v) else f"DSM thru {int(v)} LST")
+    dsm_by_day = {d: list(zip(g["avail"], g["max_f"], g["label"])) for d, g in dsm.groupby("climate_date")}
     recs = []
     for d in good.index:
         a = float(good.at[d, "cli"])
@@ -91,16 +99,20 @@ def main() -> None:
             continue
         hourly_max = h["tmpf"].max()
         # public events: hourly temps, plus 6-h max groups whose window lies inside the day
-        ev_t = list(zip(h["valid"], h["tmpf"]))
+        ev_t = [(t, v, "hourly") for t, v in zip(h["valid"], h["tmpf"])]
         six = h[h["mxtmpf_6hr"].notna() & (h["valid"] - pd.Timedelta(hours=6) >= w0[d])]
-        ev = sorted(ev_t + list(zip(six["valid"], six["mxtmpf_6hr"])), key=lambda x: x[0])
-        reveal = next((t for t, v in ev if rhu(v) >= a), None)
+        ev_6 = [(t, v, "6-hr group") for t, v in zip(six["valid"], six["mxtmpf_6hr"])]
+        ev = sorted(ev_t + ev_6 + dsm_by_day.get(d, []), key=lambda x: x[0])
+        hit = next(((t, lab) for t, v, lab in ev if rhu(v) >= a), (None, None))
+        reveal, reveal_src = hit
+        hit_old = next((t for t, v, lab in sorted(ev_t + ev_6, key=lambda x: x[0]) if rhu(v) >= a), None)
         mm = m[m["D"] == d]
         reach = mm.loc[rhu(mm["avg5"]) >= a, "valid"].min()
         gap = a - rhu(hourly_max)
         recs.append({"D": d, "cli": a, "hourly_max": hourly_max, "gap": gap,
                      "bracket_change": min(max(gap, 0), 2) / 2,
-                     "reach": reach, "reveal": reveal,
+                     "reach": reach, "reveal": reveal, "reveal_src": reveal_src,
+                     "lead_min_no_dsm": (hit_old - reach).total_seconds() / 60 if hit_old is not None and pd.notna(reach) else np.nan,
                      "lead_min": (reveal - reach).total_seconds() / 60 if reveal is not None and pd.notna(reach) else np.nan,
                      "reach_hour": reach.tz_convert(NY).hour if pd.notna(reach) else np.nan,
                      "reveal_hour": reveal.tz_convert(NY).hour if reveal is not None else np.nan})
@@ -115,6 +127,8 @@ def main() -> None:
           f"IQR {hid['reach_hour'].quantile(.25):.0f}-{hid['reach_hour'].quantile(.75):.0f}")
     print(f"  public data reveals it: {hid['reveal'].notna().mean():.0%} of those days during the climate day; "
           f"reveal hour median {hid['reveal_hour'].median():.0f}")
+    print(f"  revealed first by: {hid['reveal_src'].value_counts(normalize=True).round(2).to_dict()}")
+    print(f"  (without DSMs the median lead would be {hid['lead_min_no_dsm'].median():.0f} min)")
     lead = hid["lead_min"]
     print(f"  lead (reveal - reached): median {lead.median():.0f} min, IQR {lead.quantile(.25):.0f}-"
           f"{lead.quantile(.75):.0f}, share >= 60 min {(lead >= 60).mean():.0%}")

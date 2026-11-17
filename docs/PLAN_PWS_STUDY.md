@@ -56,3 +56,10 @@ early enough to matter for Kalshi KXHIGHNY?
   (490 days; 0% at +1 F). This changes the measuring stick, not any study threshold; all later steps use it.
   Practical meaning: a station layer has to detect when KNYC's *5-minute average* reaches a bracket edge, not a
   single warm minute.
+- **2026-11-16, step 2 (public data).** The ASOS daily summary messages (DSMNYC) were missing from the "public view".
+  They carry the official max so far and its time, issued ~20:15Z (through 15:00 LST) and ~21:15Z (through
+  16:00 LST), plus a final ~05:15Z. Added as public 10 minutes after the WMO header time
+  (`research/pws_study/fetch_dsm.py`, 3,111 messages since 2023-11). Effect: median lead from true high to public
+  reveal falls from 241 to **92 min** (IQR 51-146; 69% of hidden-peak days >= 60 min); first reveal is the 20:15Z
+  DSM on 48% of hidden-peak days, a 6-hour max group on 43%. Step 2 still passes (threshold 30 min). Thresholds
+  unchanged. Practical window for a station layer: from the true peak (median ~13h local) to the next DSM.
