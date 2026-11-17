@@ -1,0 +1,58 @@
+# PWS / high-frequency study: plan and pre-registered decision rules
+
+Written 2026-11-16, before any study data was fetched. Question: during the afternoon, can stations near
+Central Park tell us that KNYC's official sensor has already peaked higher than its hourly readings show,
+early enough to matter for Kalshi KXHIGHNY?
+
+## Data
+
+- **Answer key:** KNYC one-minute ASOS archive (IEM `asos1min.py`, station `NYC`, whole °F, ~1 day latency).
+- **Public view (what everyone sees):** hourly :51 METARs and their 6-hour max groups (`data/knyc_training*.csv`),
+  i.e. the bot's `obs_high_so_far`.
+- **Truth:** the CLI daily high (`target_high`), LST climate day `[D 05:00Z, D+1 05:00Z)`.
+- **Stations:** Weather Underground PWS history (`/v2/pws/history/all`, one call per station per day):
+  KNYNEWYO1796, 1686, 1421 (east side), 270 (museum roof); later others with shorter history; the old bot's
+  `pws_archive.jsonl`; optionally NYS Mesonet MANH (request form).
+- **Baseline method:** the old trading bot's per-station 4-hour level bias (`Weather Trading Bot V2/Core/pws_bias.py`),
+  which predicted the next :51 reading with MAE 1.17 F (persistence 1.45 F) over 262 live hours, and only
+  0.98 vs 1.01 F at 13-15h.
+
+## Steps
+
+1. **Validate the answer key**: one-minute climate-day max vs the CLI high, 2023-11 onward.
+2. **Measure the opportunity**: hidden-peak size (CLI minus public hourly max), how often it changes the winning
+   2 F bracket, when the one-minute max is first reached, and when the public data first reveals the final high.
+3. **Backfill station history** (2023-11 onward) and clean it.
+4. **Calibrate stations on changes, not levels** (station change since KNYC's last :51 vs KNYC's one-minute change),
+   by hour, sun and wind; train/test split by day.
+5. **Estimator**: every 5 minutes from 12:00 to 20:00 local, P(KNYC's true running max >= each bracket edge).
+   Train 2023-11 to 2025-12, test 2026. Compare with the public-data-only view and with the old bias method,
+   then with Kalshi prices where available.
+
+## Pre-registered decision rules
+
+- **After step 1**: if the one-minute climate-day max (rounded) equals the CLI high on fewer than **90%** of days,
+  the one-minute record cannot be the answer key; stop and report.
+- **After step 2**: continue to steps 3-5 only if **both** hold over 2023-11 onward:
+  - the hidden peak changes the winning bracket on at least **15%** of days (expected value over bracket
+    alignments: a 1 F hidden peak changes the bracket half the time, 2 F or more always), and
+  - on those days, the one-minute high is reached at least **30 minutes** before the public data reveals it
+    (median).
+- **Step 5 gate (test year 2026)**, all required to recommend live logging:
+  1. Current-temperature nowcast at 13-15h beats the old bias method by at least 0.2 F MAE.
+  2. Bracket-probability Brier for "final high >= edge" beats the public-data-only view by at least 20% over
+     12:00-20:00, day-clustered 95% CI excluding 0.
+  3. Calibration: in each probability decile, observed frequency within 10 points.
+  4. Market check, if minute-level Kalshi prices can be obtained: positive expected return after fees on test days
+     with day-clustered CI above 0. If they cannot, this is reported as untested and live price logging starts.
+
+## Deviation log
+
+- **2026-11-16, step 1.** The pre-registered check (raw one-minute climate-day max, rounded, equals the CLI high on
+  >= 90% of days) **failed: 55.9%** (490 days with >= 95% coverage); the raw max was exactly 1 F above the CLI on
+  34.5% of days and a few days had 5-19 F single-minute spikes. ASOS derives its daily max from **5-minute
+  averaged** temperatures, so the answer key was redefined as: drop minutes more than 3 F from the 11-minute
+  rolling median, take a 5-minute trailing mean, round half up. That matches the CLI on **98.8%** of days
+  (490 days; 0% at +1 F). This changes the measuring stick, not any study threshold; all later steps use it.
+  Practical meaning: a station layer has to detect when KNYC's *5-minute average* reaches a bracket edge, not a
+  single warm minute.
