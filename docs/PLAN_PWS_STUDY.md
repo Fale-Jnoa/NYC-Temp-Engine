@@ -46,6 +46,39 @@ early enough to matter for Kalshi KXHIGHNY?
   4. Market check, if minute-level Kalshi prices can be obtained: positive expected return after fees on test days
      with day-clustered CI above 0. If they cannot, this is reported as untested and live price logging starts.
 
+### Gate 4 trading rule (locked 2026-11-16, before any price analysis)
+
+Kalshi minute prices turned out to be available (public API, no key): settled KXHIGHNY markets under
+`/historical/markets`, minute candlesticks (`yes_bid` / `yes_ask` OHLC) under
+`/historical/markets/{ticker}/candlesticks?period_interval=1`, fills under `/historical/trades`. Markets settled
+after the archive cutoff (`/historical/cutoff`) use the live endpoints. While checking availability two candles of
+one test-year market (2026-06-15 T85) were printed; no prices were analysed. Everything below is fixed now.
+
+- **Days and times.** The step 5 test predictions (`data/pws/step5_test_preds.csv`, 2026-01-01 onward), every
+  5 minutes 12:00-20:00 NY, with `p_st` (stations) and `p_pub` (public only) exactly as produced by the official
+  step 5 run. No refitting.
+- **Which contract.** Brackets are 2 F wide, so of the two edges (public max rounded + 1, + 2) exactly one is the
+  lower edge of the next bracket up. For that edge E, "high >= E" is the same event as "the bracket containing
+  the public max loses" (the high can't go below what is already public). So each decision time trades one
+  contract, the **current bracket** (the one containing the rounded public max), using the model's P(high >= E)
+  for that edge:
+  - P(current bracket wins) = 1 - P(high >= E).
+  - Skip if the current bracket is the open-ended top bracket (no next edge).
+- **Price.** The last 1-minute candle whose `end_period_ts` is at or before the decision time, same market,
+  carried forward (candles appear only when the book changes). YES ask = `yes_ask.close`; NO ask =
+  1 - `yes_bid.close`. Skip if there is no candle yet that day or the ask needed is missing, <= 0.01 or >= 0.99.
+- **Fee.** Kalshi taker fee per contract: ceil to the cent of 0.07 x price x (1 - price). If Kalshi's published
+  schedule for this series differs at run time, use the published one and log it as a deviation.
+- **Signal.** Buy YES on the current bracket if P(win) - YES ask - fee >= **0.05**; buy NO if
+  (1 - P(win)) - NO ask - fee >= **0.05**.
+- **Size and limits.** One contract per trade, at the ask (taker). At most **one trade per bracket per day**: the
+  first decision time that signals; later signals on that bracket that day are ignored. Hold to settlement.
+- **Settlement.** The market's own `result` field (yes/no). P&L per trade = payout (1 or 0) - ask - fee.
+- **Pass.** Station model: mean P&L per trade > 0 **and** the lower end of the 95% CI > 0 (bootstrap resampling
+  whole days, 10,000 draws, seed 0). Fewer than **30 trades** = inconclusive, not a pass.
+- **Reported alongside (not part of pass/fail):** the identical rule with `p_pub`, so the stations' own
+  contribution is visible; trade count, hit rate, P&L by hour and by YES/NO side.
+
 ## Deviation log
 
 - **2026-11-16, step 1.** The pre-registered check (raw one-minute climate-day max, rounded, equals the CLI high on
