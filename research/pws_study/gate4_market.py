@@ -73,11 +73,16 @@ def candles_for(m: dict, src: str, end_ts: int) -> pd.DataFrame:
         js = get(path, {"start_ts": s, "end_ts": e, "period_interval": 1}, f"candles/{t}_{s}_{e}.json")
         out += js.get("candlesticks") or []
         s = e
-    rows = [{"ts": c["end_period_ts"],
-             "yes_ask": float(c["yes_ask"]["close"]) if c.get("yes_ask", {}).get("close") is not None else np.nan,
-             "yes_bid": float(c["yes_bid"]["close"]) if c.get("yes_bid", {}).get("close") is not None else np.nan}
+    rows = [{"ts": c["end_period_ts"], "yes_ask": _close(c.get("yes_ask")), "yes_bid": _close(c.get("yes_bid"))}
             for c in out]
     return pd.DataFrame(rows, columns=["ts", "yes_ask", "yes_bid"]).drop_duplicates("ts").sort_values("ts")
+
+
+def _close(side: dict | None) -> float:
+    """Close price of a candle side. The historical archive names it `close`, the
+    live API `close_dollars`; reading only one silently drops the other's days."""
+    v = (side or {}).get("close", (side or {}).get("close_dollars"))
+    return float(v) if v is not None else np.nan
 
 
 def fee(price: float) -> float:
@@ -113,6 +118,8 @@ def main() -> None:
             lo, hi = _interval(m.get("strike_type", ""), m.get("floor_strike"), m.get("cap_strike"))
             if math.isnan(lo) and math.isnan(hi):
                 continue
+            if m.get("result") not in ("yes", "no"):
+                continue  # not settled yet: no outcome to score
             c = candles_for(m, src, end_ts)
             rows.append({"day": d, "ticker": m["ticker"], "lo": lo, "hi": hi,
                          "result": m.get("result"), "candles": c})
