@@ -108,7 +108,7 @@ eight stations: 1796, 1596, 1686, 1421, 270 from 2023-11; 2087, 2109, 758 from 2
 | 1. Nowcast MAE at 13-15h (n=8,790) | persistence 0.77, old bias method 0.77, stations' change since :51 **0.62 F** | 0.20 better than old | **FAIL** (0.15) |
 | 2. Brier, P(high >= public +1/+2), 12-20h | public-only 0.1009, with stations **0.0955** (-5.4%, CI [-0.0080, -0.0029]) | -20%, CI < 0 | **FAIL** |
 | 3. Calibration, worst decile gap | 0.094 | <= 0.10 | PASS |
-| 4. Market check (354 trades, 221 days) | **+0.17c** per contract after fees, CI -3.48c to +3.84c | mean > 0, CI > 0 | **FAIL** |
+| 4. Market check (431 trades, 276 days; corrected, see below) | **+0.08c** per contract after fees, CI -3.20c to +3.24c | mean > 0, CI > 0 | **FAIL** |
 
 **Recommendation: no.** Do not build the live station layer. The stations help a little and the
 improvement is real (the CI excludes 0), but it is about a quarter of the pre-registered bar. The preliminary
@@ -129,23 +129,28 @@ ruling out a higher bracket that never comes (false alarms at p >= 0.7 drop from
 a 5-minute average 0.5-1 F above the hourly reading is within the station-to-KNYC noise, so the stations can't
 resolve it.
 
-**Gate 4, market check, 2026-11-16** (`research/pws_study/gate4_market.py`, rule as locked above, no changes;
-Kalshi series fee confirmed as `quadratic`, multiplier 1, i.e. the locked 0.07 x p x (1-p); 319 test days, 1,914
-contracts, 258 days from the historical archive and 61 from the live API).
+**Gate 4, market check, run 2026-11-16, corrected 2026-11-17** (`research/pws_study/gate4_market.py`, rule as locked
+above, no changes; Kalshi series fee confirmed as `quadratic`, multiplier 1, i.e. the locked 0.07 x p x (1-p); 318
+settled test days, 1,908 contracts, 258 days from the historical archive and 60 from the live API).
 
 | | Trades | Hit rate | Avg price | Model's avg P(win) | Mean P&L / contract | 95% CI |
 |---|---|---|---|---|---|---|
-| Stations (`p_st`), gated | 354 on 221 days | 32.5% | 30.8c | 52.0% | **+0.17c** | -3.48c to +3.84c -> **FAIL** |
-| Public only (`p_pub`), reported | 351 on 220 days | 31.1% | 30.4c | 51.8% | -0.85c | -4.63c to +2.99c |
+| Stations (`p_st`), gated | 431 on 276 days | 31.8% | 30.2c | 51.7% | **+0.08c** | -3.20c to +3.24c -> **FAIL** |
+| Public only (`p_pub`), reported | 423 on 275 days | 30.3% | 29.6c | 51.2% | -0.86c | -4.25c to +2.52c |
+
+**Correction.** The first run read only the archive's price field (`close`); the live API calls it `close_dollars`, so
+every price after the mid-September archive cutoff was missing and those days could not trade. It reported 354 trades
+at +0.17c (CI -3.48c to +3.84c) for the stations and 351 at -0.85c for public only. The rerun reads both names and
+leaves out 2026-11-13, whose markets Kalshi had not settled. The trading rule and the verdict are unchanged.
 
 - When either model disagreed with the price by 5+ points, the market was right: the models said ~52% and the
-  contracts won ~32%, about what the price implied. Break-even overall, before any slippage.
+  contracts won 30-32%, about what the price implied. Break-even overall, before any slippage.
 - The stations add about 1c per contract over public data, well inside the noise.
-- NO side (betting the current bracket loses) did slightly better than YES (+2.5c vs -1.9c for stations), and 16h
-  looked good (+13c) on only 16 trades; both are after-the-fact cuts and not evidence.
-- Skipped decision times (30,943 total, both models): 5,684 with the public max still in the open-ended bottom
-  bracket (no single contract matches the next edge; the rule only covers 2 F brackets), 901 in the top bracket,
-  5,089 with no usable ask on the needed side. Trades and per-model details: `data/pws/gate4_report.md`,
+- NO side (betting the current bracket loses) did slightly better than YES (+1.3c vs -1.0c for stations), and 16h
+  looked good (+14c) on only 17 trades; both are after-the-fact cuts and not evidence.
+- Skipped decision times: 5,684 with the public max still in the open-ended bottom
+  bracket (no single contract matches the next edge; the rule only covers 2 F brackets), 901 in the top bracket.
+  Trades and per-model details: `data/pws/gate4_report.md`,
   `data/pws/gate4_trades_p_*.csv`.
 
 **Final verdict: the station layer fails all three testable gates that matter (1, 2, 4).** Do not build it. The
