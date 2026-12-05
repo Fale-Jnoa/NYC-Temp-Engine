@@ -156,7 +156,9 @@ def _fake_data(valid: str, stale: list[str]) -> dict:
             "cur_temp": 53.0, "cur_dwpf": 33.0, "cur_relh": 46.0, "cur_wind_kt": 4.0,
             "cur_drct": 270.0, "pred_t3h": 52.0, "pred_t6h": 49.0, "pred_high": 55.0,
             "obs_high": 53.0, "reassessed": 55.0, "degraded": [],
-            "stale_upstream": stale, "features": {}}
+            "stale_upstream": stale, "features": {}, "model": "guidance_v2",
+            "original": {"pred_high": 57.0, "reassessed": 57.0, "pred_t3h": 50.0, "pred_t6h": 47.0},
+            "v2": None}
 
 
 def test_post_waits_for_late_upstream_then_logs_once():
@@ -212,7 +214,7 @@ def test_migrate_legacy_runtime_files():
             paths.ROOT, paths.LOGS_DIR, paths._RUNTIME_FILES = saved
 
 
-# ── Side-by-side v2 trial (docs/PLAN_GUIDANCE_V2.md) ────────────────────────
+# ── v2 is official, the original model is the fallback ──────────────────────
 def _candidate_frame(cand) -> tuple[pd.DataFrame, pd.Timestamp]:
     """48 hourly rows carrying every production feature (values arbitrary)."""
     rng = np.random.default_rng(0)
@@ -247,6 +249,66 @@ def test_candidate_falls_back_when_guidance_down():
     assert "IEM down" in out["fetch_errors"]
 
 
+def _v2(**kw) -> dict:
+    return {"candidate": "guidance_v2", "pred_high": 55.0, "reassessed": 55.0,
+            "pred_t3h": 52.0, "pred_t6h": 49.0, "fallback": False,
+            "sources_ok": "GFS,LAV,NBS", "fetch_errors": "", "gfs_nx_today": 56.0, **kw}
+
+
+def test_pick_official():
+    orig = {"pred_high": 57.0}
+    v2 = _v2()
+    assert bot.pick_official(orig, v2) == ("guidance_v2", v2)
+    assert bot.pick_official(orig, None) == ("original", orig)
+    assert bot.pick_official(orig, _v2(fallback=True)) == ("original", orig)
+
+
+def _compute(v2_model) -> dict:
+    """The real compute_nowcast on canned observations, with a stand-in v2."""
+    from types import SimpleNamespace
+    now = pd.Timestamp.now(tz="UTC")
+    last = (now - pd.Timedelta(minutes=51)).floor("1h") + pd.Timedelta(minutes=51)
+    v = pd.date_range(end=last, periods=72, freq="1h")
+    raw = pd.DataFrame({"valid": v, "tmpf": 50.0 + np.sin(np.arange(72) / 4), "dwpf": 40.0, "relh": 68.0,
+                        "drct": 270.0, "sknt": 5.0, "mslp": 1015.0, "p01i": 0.0, "skyc1": "CLR",
+                        "skyc2": np.nan, "skyc3": np.nan, "skyl1": np.nan, "metar": ""})
+    saved = (bot.fetch_obs, bot._dsm_max, bot.V2, bot.time)
+    try:
+        bot.fetch_obs = lambda *a, **k: raw.copy()
+        bot._dsm_max = lambda *a, **k: None
+        bot.V2 = v2_model
+        bot.time = SimpleNamespace(sleep=lambda s: None)
+        return bot.compute_nowcast()
+    finally:
+        bot.fetch_obs, bot._dsm_max, bot.V2, bot.time = saved
+
+
+def test_compute_nowcast_uses_v2_and_falls_back():
+    from types import SimpleNamespace
+
+    def broken(*a):
+        raise RuntimeError("boom")
+    good = _compute(SimpleNamespace(predict=lambda df, t, prod: _v2(pred_high=88.0, pred_t3h=81.0, pred_t6h=82.0)))
+    assert good["model"] == "guidance_v2"
+    assert (good["pred_high"], good["pred_t3h"], good["pred_t6h"]) == (88.0, 81.0, 82.0)
+    assert good["original"]["pred_high"] != 88.0
+    for model in (None, SimpleNamespace(predict=broken),
+                  SimpleNamespace(predict=lambda df, t, prod: _v2(**prod, fallback=True))):
+        out = _compute(model)
+        assert out["model"] == "original"
+        for k in ("pred_high", "pred_t3h", "pred_t6h", "reassessed"):
+            assert out[k] == out["original"][k]
+
+
+def test_embed_model_label():
+    data = _fake_data("2026-11-16 18:51", [])
+    e = bot.build_embed(data)
+    assert "v2" in e.footer.text and "unavailable" not in e.footer.text
+    assert not any("trial" in f.name for f in e.fields)
+    data["model"] = "original"
+    assert "using the original model" in bot.build_embed(data).footer.text
+
+
 def test_shadow_row_logged_separately():
     import tempfile
     from knyc import kalshi_market as km
@@ -259,16 +321,15 @@ def test_shadow_row_logged_separately():
             paths.SHADOW_LOG = tmp / "shadow_log.csv"
             km.fetch_brackets = lambda d: pd.DataFrame()
             data = _fake_data("2026-11-16 18:51", [])
-            data["shadow"] = {"candidate": "guidance_v2", "pred_high": 56.2, "reassessed": 56.2,
-                              "pred_t3h": 51.0, "pred_t6h": 48.5, "fallback": False,
-                              "sources_ok": "GFS,LAV,NBS", "fetch_errors": "", "gfs_nx_today": 56.0}
+            data["v2"] = _v2()
             bot.log_nowcast(data)
             s = pd.read_csv(paths.SHADOW_LOG)
             n = pd.read_csv(bot.LOG_PATH)
         finally:
             bot.LOG_PATH, bot.MARKET_LOG_PATH, paths.SHADOW_LOG, km.fetch_brackets = saved
-    assert len(s) == 1 and s["pred_high_cand"].iloc[0] == 56.2 and s["pred_high_prod"].iloc[0] == 55.0
-    assert "pred_high_cand" not in n.columns          # official log unchanged
+    assert len(s) == 1 and s["pred_high_cand"].iloc[0] == 55.0 and s["pred_high_prod"].iloc[0] == 57.0
+    assert n["pred_high"].iloc[0] == 55.0             # official log carries v2
+    assert "pred_high_cand" not in n.columns          # with its columns unchanged
 
 
 # ── ASOS daily summary messages raise the observed-high floor ───────────────

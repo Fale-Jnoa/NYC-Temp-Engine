@@ -1,11 +1,11 @@
 """
-Live side-by-side ("shadow") candidate model for the bot. The production
-model stays official (nowcast log, Kalshi tape, scorecard); the candidate's
-prediction is shown next to it in the Discord post and logged to
-logs/shadow_log.csv. See docs/PLAN_GUIDANCE_RETRAIN.md section 8.
+Runs a guidance model from models/candidates/ live. guidance_v2 is the bot's
+official model (it ran side by side with the original from 2026-11-16 to
+2026-12-04 first); both are logged to logs/shadow_log.csv every hour. Here
+"production" means the original models in models/.
 
 Fallback: when no guidance at all could be fetched, the candidate repeats the
-production prediction and says so (all three sources come from the same IEM
+original models' prediction and says so (all three sources come from the same IEM
 server, so they tend to fail together).
 
 Library only: no Discord imports. Every failure is reported to the caller as
@@ -123,13 +123,13 @@ def _num(v) -> float:
 
 
 def load(name: str | None) -> GuidanceCandidate | None:
-    """The configured candidate, or None (disabled / missing files)."""
-    if not name or name.lower() in ("off", "none", "0"):
+    """The configured guidance model, or None (KNYC_MODEL=original / missing files)."""
+    if not name or name.lower() in ("original", "off", "none", "0"):
         return None
     try:
         c = GuidanceCandidate(name)
-        log.info("Side-by-side candidate %s loaded (%d features)", name, len(c.cols))
+        log.info("Guidance model %s loaded (%d features)", name, len(c.cols))
         return c
     except Exception as exc:  # noqa: BLE001
-        log.warning("candidate %s not loaded: %s", name, exc)
+        log.error("guidance model %s not loaded, using the original model: %s", name, exc)
         return None
