@@ -148,11 +148,13 @@ if not manifest_path.exists():
     )
 manifest = json.loads(manifest_path.read_text())
 
-# Side-by-side trial model (docs/PLAN_GUIDANCE_V2.md). Shown next to the
-# official prediction and logged to logs/shadow_log.csv; never used for the
-# nowcast log, the Kalshi tape or the scorecard. KNYC_SHADOW_CANDIDATE=off
-# in .env disables it.
-SHADOW = candidate_mod.load(os.getenv("KNYC_SHADOW_CANDIDATE", "guidance_v2"))
+# The official model: guidance_v2, which adds NWS forecast guidance to the
+# original models' inputs (docs/PLAN_GUIDANCE_V2.md). The original models loaded
+# above still run every hour: they are the fallback when v2 cannot run, and
+# logs/shadow_log.csv keeps both for comparison. KNYC_MODEL=original in .env
+# switches back to them.
+OFFICIAL_MODEL = os.getenv("KNYC_MODEL", "guidance_v2")
+V2 = candidate_mod.load(OFFICIAL_MODEL)
 FEATURE_COLS: list[str] = manifest["feature_cols"]
 UPSTREAM: list[str] = manifest["upstream_stations"]
 
@@ -628,6 +630,15 @@ def reassess_high(pred_high: float, obs_high: float | None, cur_temp: float,
     return max(obs_high, pred_high)
 
 
+def pick_official(original: dict, v2: dict | None) -> tuple[str, dict]:
+    """(model name, its predictions) for the post, the nowcast log, the Kalshi
+    tape and the scorecard: v2, or the original models when v2 failed or had no
+    forecast guidance at all."""
+    if v2 is None or v2["fallback"]:
+        return "original", original
+    return v2["candidate"], v2
+
+
 def compute_nowcast() -> dict:
     """Fetch obs, build features, predict. No side effects (no log writes), so
     it can be re-run every minute while waiting for late stations."""
@@ -692,9 +703,9 @@ def compute_nowcast() -> dict:
     cur_drct = float(latest["drct"].iloc[0]) if not pd.isna(latest["drct"].iloc[0]) else None
 
     X = latest[FEATURE_COLS]
-    pred_high = float(model_high.predict(X)[0])
-    pred_t3h = float(model_t3h.predict(X)[0])
-    pred_t6h = float(model_t6h.predict(X)[0])
+    original = {"pred_high": float(model_high.predict(X)[0]),
+                "pred_t3h": float(model_t3h.predict(X)[0]),
+                "pred_t6h": float(model_t6h.predict(X)[0])}
 
     # today_local (NY civil date) names the Kalshi event; the floor itself is
     # taken over the LST climate day of that date (see CLIMATE_TZ).
@@ -704,20 +715,22 @@ def compute_nowcast() -> dict:
     obs_high = combine_obs_high(obs_high_hourly, dsm)
     obs_from_dsm = dsm is not None and (obs_high_hourly is None or dsm["max_f"] > obs_high_hourly)
     local_hour = valid_t.astimezone(NY_TZ).hour
-    reassessed = reassess_high(pred_high, obs_high, cur_temp, local_hour)
+    original["reassessed"] = reassess_high(original["pred_high"], obs_high, cur_temp, local_hour)
 
-    shadow = None
-    if SHADOW is not None:
+    v2 = None
+    if V2 is not None:
         try:
-            shadow = SHADOW.predict(df, valid_t, {"pred_high": pred_high, "pred_t3h": pred_t3h,
-                                                  "pred_t6h": pred_t6h})
-            shadow["reassessed"] = reassess_high(shadow["pred_high"], obs_high, cur_temp, local_hour)
-            log.info("candidate %s: high=%.1f reassessed=%.1f sources=%s%s", shadow["candidate"],
-                     shadow["pred_high"], shadow["reassessed"], shadow["sources_ok"],
-                     " (FALLBACK to production)" if shadow["fallback"] else "")
-        except Exception as exc:  # noqa: BLE001 - the trial must never stop a post
-            log.warning("candidate prediction failed: %s", exc)
-            shadow = None
+            v2 = V2.predict(df, valid_t, original)
+            v2["reassessed"] = reassess_high(v2["pred_high"], obs_high, cur_temp, local_hour)
+        except Exception as exc:  # noqa: BLE001 - fall back to the original models, never skip a post
+            log.warning("%s prediction failed, using the original model: %s", OFFICIAL_MODEL, exc)
+            v2 = None
+
+    model, official = pick_official(original, v2)
+    pred_high, pred_t3h, pred_t6h = official["pred_high"], official["pred_t3h"], official["pred_t6h"]
+    reassessed = official["reassessed"]
+    log.info("model=%s sources=%s original: high=%.1f reassessed=%.1f", model,
+             v2["sources_ok"] if v2 else "-", original["pred_high"], original["reassessed"])
 
     log.info(
         "valid=%s temp=%.1f t3h=%.1f t6h=%.1f high=%.1f obs_high=%s reassessed=%.1f "
@@ -746,7 +759,9 @@ def compute_nowcast() -> dict:
         "degraded": degraded,
         "stale_upstream": stale_upstream,
         "features": X.iloc[0].to_dict(),
-        "shadow": shadow,
+        "model": model,
+        "original": original,
+        "v2": v2,
     }
 
 
@@ -764,18 +779,21 @@ def log_nowcast(data: dict) -> None:
     except Exception as exc:
         log.warning("nowcast log write failed: %s", exc)
 
-    shadow = data.get("shadow")
-    if shadow:
+    # Both models side by side. *_prod = the original models and *_cand = v2, as
+    # during the trial, so the file stays one continuous series.
+    v2 = data.get("v2")
+    if v2:
         try:
+            orig = data["original"]
             srow = {"valid_t": valid_t.isoformat(),
                     "local_hour": valid_t.astimezone(NY_TZ).hour,
                     "cur_temp": data["cur_temp"], "obs_high": data["obs_high"],
-                    "pred_high_prod": data["pred_high"], "reassessed_prod": data["reassessed"],
-                    "pred_t3h_prod": data["pred_t3h"], "pred_t6h_prod": data["pred_t6h"],
-                    "candidate": shadow["candidate"],
-                    "pred_high_cand": shadow["pred_high"], "reassessed_cand": shadow["reassessed"],
-                    "pred_t3h_cand": shadow["pred_t3h"], "pred_t6h_cand": shadow["pred_t6h"],
-                    **{k: v for k, v in shadow.items()
+                    "pred_high_prod": orig["pred_high"], "reassessed_prod": orig["reassessed"],
+                    "pred_t3h_prod": orig["pred_t3h"], "pred_t6h_prod": orig["pred_t6h"],
+                    "candidate": v2["candidate"],
+                    "pred_high_cand": v2["pred_high"], "reassessed_cand": v2["reassessed"],
+                    "pred_t3h_cand": v2["pred_t3h"], "pred_t6h_cand": v2["pred_t6h"],
+                    **{k: v for k, v in v2.items()
                        if k not in ("candidate", "pred_high", "reassessed", "pred_t3h", "pred_t6h")}}
             _append_log_row(srow, path=paths.SHADOW_LOG)
         except Exception as exc:  # noqa: BLE001
@@ -873,15 +891,11 @@ def build_embed(data: dict) -> discord.Embed:
         value=f"**{data['reassessed']:.1f}°F**{obs_note}",
         inline=True,
     )
-    shadow = data.get("shadow")
-    if shadow:
-        note = ("\n*(no forecast data: same as current)*" if shadow["fallback"]
-                else f"\n*(model {shadow['pred_high']:.1f}°F)*")
-        embed.add_field(name="🧪 v2 High (trial)", value=f"**{shadow['reassessed']:.1f}°F**{note}",
-                        inline=True)
     footer = "XGBoost · KNYC ASOS + upstream · aviationweather.gov · NWS CLI"
-    if shadow:
-        footer += "\n🧪 v2 adds NWS forecast guidance (GFS MOS, LAMP, NBM); trial only, current model is official"
+    if data["model"] != "original":
+        footer = "v2 · XGBoost · KNYC ASOS + upstream · NWS guidance (GFS MOS, LAMP, NBM) · NWS CLI"
+    elif OFFICIAL_MODEL != "original":
+        footer += "\n⚠️ NWS forecast guidance unavailable: using the original model this hour"
     degraded = data.get("degraded") or []
     if degraded:
         footer += f"\n⚠️ {len(degraded)} upstream station(s) unavailable: {', '.join(degraded)}"

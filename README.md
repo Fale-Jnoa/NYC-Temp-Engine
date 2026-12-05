@@ -4,6 +4,8 @@ A machine-learning nowcasting system for Central Park, NYC (KNYC). It trains XGB
 
 ## What it predicts
 
+The table is for the original models. The bot's official model is now [guidance_v2](#official-model-guidance_v2), which adds NWS forecast guidance.
+
 | Model | Target | Test MAE | vs. persistence |
 |---|---|---|---|
 | `knyc_model_daily_high.pkl` | NWS-settled daily high temperature | **1.98 °F** | +3.71 °F better |
@@ -156,9 +158,20 @@ Posts one nowcast on startup, then every hour at **:55 UTC** to `#predictions`. 
 
 The hourly METARs miss the official high on most afternoons (it is a 5-minute-averaged value that usually peaks between reports). Central Park's ASOS daily summary messages (DSMNYC, ~20:15Z and ~21:15Z) carry the official max so far, so since **2026-11-17** the bot raises its observed-high floor to the latest DSM max for the day and the post says "NWS summary" when that is the source. `obs_high` in `logs/nowcast_log.csv` includes it from that date on (before, hourly readings and 6-hour groups only). Model features are unchanged: they still use hourly data only, as in training.
 
-### Side-by-side trial: guidance_v2
+### Official model: guidance_v2
 
-Since 2026-11-16 each post also shows **🧪 v2 High (trial)**: a candidate model that adds NWS forecast guidance (GFS MOS, LAMP and the National Blend of Models, fetched hourly from IEM) to the same observations. The current model stays official for the nowcast log, the Kalshi tape and the scorecard; v2 is logged separately to `logs/shadow_log.csv`. If no guidance can be fetched, v2 repeats the current model's number and says so. Set `KNYC_SHADOW_CANDIDATE=off` in `.env` to turn it off. Compare the two with `python -m knyc.shadow_report`. Background and gate results: [docs/PLAN_GUIDANCE_V2.md](docs/PLAN_GUIDANCE_V2.md), [models/candidates/guidance_v2/GATE_REPORT.md](models/candidates/guidance_v2/GATE_REPORT.md).
+The bot posts **guidance_v2**: the same observations as the original models plus NWS forecast guidance (GFS MOS, LAMP and the National Blend of Models, fetched hourly from IEM). It replaced the original models after a side-by-side trial: over 17 full days (2026-11-17 to 2026-12-03, 408 posts) its average miss on the official high was 0.88 °F against 1.27 °F, closer on 13 of 17 days. Its first full official day is **2026-12-05**.
+
+The original models in `models/` still run every hour. They are the fallback when v2 fails or no guidance can be fetched (the post's footer says so), and `logs/shadow_log.csv` keeps both: `*_prod` columns are the original, `*_cand` are v2, for the whole file. Compare them with `python -m knyc.shadow_report`. To switch back, set `KNYC_MODEL=original` in `.env` and restart the bot.
+
+`logs/nowcast_log.csv`, the Kalshi tape and the scorecard follow the official model, so their predictions are the original's before the switch and v2's after it. Score the two periods separately, and give the market scorer v2's error distribution for the second:
+
+```
+python -m knyc.market_scorer --end 2026-12-03
+python -m knyc.market_scorer --start 2026-12-05 --pmf models/candidates/guidance_v2/offset_pmf.csv
+```
+
+Background and test results: [docs/PLAN_GUIDANCE_V2.md](docs/PLAN_GUIDANCE_V2.md), [models/candidates/guidance_v2/GATE_REPORT.md](models/candidates/guidance_v2/GATE_REPORT.md).
 
 ### Checks
 

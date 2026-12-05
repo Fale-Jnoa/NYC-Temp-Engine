@@ -1,5 +1,5 @@
 """
-Side-by-side trial report: current model vs the candidate, from
+Side-by-side report: the original model vs guidance_v2, from
 logs/shadow_log.csv, scored against the official CLI high (what Kalshi
 settles on). Also reports how the live guidance feeds behaved: fallback rate,
 missing sources, and how late each run arrived versus the lag the features
@@ -29,6 +29,10 @@ def main() -> None:
     s["valid"] = pd.to_datetime(s["valid_t"], utc=True)
     s = s.drop_duplicates("valid", keep="first")
     s["local_date"] = s["valid"].dt.tz_convert("America/New_York").dt.date
+    # Today's CLI may already be out, but it is only a high so far.
+    s = s[s["local_date"] < pd.Timestamp.now("America/New_York").date()]
+    if s.empty:
+        raise SystemExit("No finished days in the log yet.")
     print(f"{len(s)} logged hours, {s['local_date'].nunique()} days "
           f"({s['local_date'].min()} -> {s['local_date'].max()}), candidate {s['candidate'].iloc[-1]}")
 
@@ -38,7 +42,7 @@ def main() -> None:
     print(f"settled days: {scored['local_date'].nunique()}\n")
 
     print("Average miss on the day's high (F), by NY-local hour block")
-    print(f"{'block':>6} {'n':>5} | {'current':>8} {'v2':>8} | {'current re':>10} {'v2 re':>8}")
+    print(f"{'block':>6} {'n':>5} | {'original':>8} {'v2':>8} | {'orig. re':>10} {'v2 re':>8}")
     rows = [(f"{a:02d}-{b:02d}", scored[scored["local_hour"].between(a, b)]) for a, b in HOUR_BLOCKS]
     rows.append(("all", scored))
     for name, d in rows:
