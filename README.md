@@ -158,6 +158,10 @@ Posts one nowcast on startup, then every hour at **:55 UTC** to `#predictions`. 
 
 The hourly METARs miss the official high on most afternoons (it is a 5-minute-averaged value that usually peaks between reports). Central Park's ASOS daily summary messages (DSMNYC, ~20:15Z and ~21:15Z) carry the official max so far, so since **2026-11-17** the bot raises its observed-high floor to the latest DSM max for the day and the post says "NWS summary" when that is the source. `obs_high` in `logs/nowcast_log.csv` includes it from that date on (before, hourly readings and 6-hour groups only). Model features are unchanged: they still use hourly data only, as in training.
 
+### Midnight highs
+
+On days that open with a sharp temperature drop, the official high can come right at midnight standard time, between two hourly METARs. Until the day's first NWS summary message arrives, the bot estimates the midnight temperature from the readings on either side, subtracts 0.5 °F, and won't let the reassessed high go below it; the post says "estimated midnight high" when that decides the number. On 82 such days in the 2025-26 test period this cut the average miss from 1.62 to 1.44 °F ([docs/PLAN_MIDNIGHT.md](docs/PLAN_MIDNIGHT.md)). In the logs only `reassessed` includes the estimate; `obs_high` stays observed values only.
+
 ### Official model: guidance_v2
 
 The bot posts **guidance_v2**: the same observations as the original models plus NWS forecast guidance (GFS MOS, LAMP and the National Blend of Models, fetched hourly from IEM). It replaced the original models after a side-by-side trial: over 17 full days (2026-11-17 to 2026-12-03, 408 posts) its average miss on the official high was 0.88 °F against 1.27 °F, closer on 13 of 17 days. Its first full official day is **2026-12-05**.

@@ -403,6 +403,52 @@ def test_dsm_fetch_failure_keeps_hourly_floor():
         bot._dsm_cache.update(saved[1])
 
 
+# ── Midnight highs (docs/PLAN_MIDNIGHT.md) ──────────────────────────────────
+def test_midnight_floor():
+    # 2026-12-25: 57.92 at 23:51, 51.08 at 00:51 EST; the official high was 55 at 00:00.
+    f = _obs_frame([("2026-12-25 04:51", 57.92, np.nan), ("2026-12-25 05:51", 51.08, np.nan),
+                    ("2026-12-25 06:51", 50.0, np.nan)])
+    d = date(2026, 12, 25)
+    est = bot._midnight_floor(f, d, None)
+    assert abs(est - (57.92 - 6.84 * 9 / 60 - 0.5)) < 1e-9, est
+    assert bot._midnight_floor(f, d, {"max_f": 55.0}) is None          # official value is out
+    assert bot._midnight_floor(f.iloc[:1], d, None) is None            # day not started
+    assert bot._midnight_floor(f.iloc[1:], d, None) is None            # nothing before midnight
+    assert bot._midnight_floor(f.iloc[[0, 2]].assign(
+        valid=pd.to_datetime(["2026-12-25 04:51", "2026-12-25 07:51"], utc=True)), d, None) is None
+
+
+def test_midnight_floor_uses_lst_during_dst():
+    # In summer the climate day starts at 1 AM EDT (05Z), not at civil midnight.
+    f = _obs_frame([("2026-07-10 03:51", 90.0, np.nan), ("2026-07-10 04:51", 80.0, np.nan),
+                    ("2026-07-10 05:51", 74.0, np.nan)])
+    assert abs(bot._midnight_floor(f, date(2026, 7, 10), None) - (80 - 6 * 9 / 60 - 0.5)) < 1e-9
+    assert bot._midnight_floor(f.iloc[:2], date(2026, 7, 10), None) is None
+
+
+def test_midnight_floor_raises_reassessed_only():
+    from types import SimpleNamespace
+    v2 = SimpleNamespace(predict=lambda df, t, prod: _v2(pred_high=52.0))
+    saved = bot._midnight_floor
+    try:
+        bot._midnight_floor = lambda *a: 70.0
+        hi = _compute(v2)
+        bot._midnight_floor = lambda *a: 10.0
+        lo = _compute(v2)
+    finally:
+        bot._midnight_floor = saved
+    assert hi["reassessed"] == hi["midnight_floor"] == hi["original"]["reassessed"] == 70.0
+    assert hi["pred_high"] == 52.0 and hi["obs_high"] == lo["obs_high"]   # logged as observed / predicted
+    assert lo["midnight_floor"] is None and lo["reassessed"] < 60
+
+
+def test_embed_shows_midnight_estimate():
+    for est, shown in ((56.4, True), (None, False)):
+        data = _fake_data("2026-12-25 14:51", []) | {"midnight_floor": est}
+        field = next(x for x in bot.build_embed(data).fields if x.name == "Reassessed High")
+        assert ("estimated midnight high" in field.value) is shown
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

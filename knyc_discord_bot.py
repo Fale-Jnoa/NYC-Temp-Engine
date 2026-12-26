@@ -615,6 +615,32 @@ def combine_obs_high(hourly: float | None, dsm: dict | None) -> float | None:
     return max(vals) if vals else None
 
 
+# Midnight highs (docs/PLAN_MIDNIGHT.md): on days that open with a sharp drop the
+# high can come at 00:00 LST, between two hourly METARs. Interpolate the
+# temperature at that moment and use it, less a margin picked on 2024, as a floor.
+MIDNIGHT_MARGIN_F = 0.5
+MIDNIGHT_MAX_GAP = pd.Timedelta(hours=2)
+
+
+def _midnight_floor(df: pd.DataFrame, climate_date, dsm: dict | None) -> float | None:
+    """Estimated floor on the day's high from the readings either side of the
+    climate day's start. None before the day's first reading, when those readings
+    are more than MIDNIGHT_MAX_GAP apart, or once a DSM for the day is out (it
+    carries the official max so far, midnight included)."""
+    if dsm is not None:
+        return None
+    start = pd.Timestamp(climate_date).tz_localize(CLIMATE_TZ)
+    obs = df[["valid", "tmpf"]].dropna().sort_values("valid")
+    before, after = obs[obs["valid"] <= start], obs[obs["valid"] > start]
+    if before.empty or after.empty:
+        return None
+    a, b = before.iloc[-1], after.iloc[0]
+    gap = b["valid"] - a["valid"]
+    if gap > MIDNIGHT_MAX_GAP:
+        return None
+    return float(a["tmpf"] + (b["tmpf"] - a["tmpf"]) * ((start - a["valid"]) / gap)) - MIDNIGHT_MARGIN_F
+
+
 def reassess_high(pred_high: float, obs_high: float | None, cur_temp: float,
                   local_hour: int) -> float:
     """Best single estimate of the day's high.
@@ -715,13 +741,16 @@ def compute_nowcast() -> dict:
     obs_high = combine_obs_high(obs_high_hourly, dsm)
     obs_from_dsm = dsm is not None and (obs_high_hourly is None or dsm["max_f"] > obs_high_hourly)
     local_hour = valid_t.astimezone(NY_TZ).hour
-    original["reassessed"] = reassess_high(original["pred_high"], obs_high, cur_temp, local_hour)
+    # An estimate, so it only feeds the reassessed high; obs_high stays observed.
+    midnight = _midnight_floor(df, today_local, dsm)
+    floor = max((v for v in (obs_high, midnight) if v is not None), default=None)
+    original["reassessed"] = reassess_high(original["pred_high"], floor, cur_temp, local_hour)
 
     v2 = None
     if V2 is not None:
         try:
             v2 = V2.predict(df, valid_t, original)
-            v2["reassessed"] = reassess_high(v2["pred_high"], obs_high, cur_temp, local_hour)
+            v2["reassessed"] = reassess_high(v2["pred_high"], floor, cur_temp, local_hour)
         except Exception as exc:  # noqa: BLE001 - fall back to the original models, never skip a post
             log.warning("%s prediction failed, using the original model: %s", OFFICIAL_MODEL, exc)
             v2 = None
@@ -734,11 +763,12 @@ def compute_nowcast() -> dict:
 
     log.info(
         "valid=%s temp=%.1f t3h=%.1f t6h=%.1f high=%.1f obs_high=%s reassessed=%.1f "
-        "age=%s stale_upstream=%s dsm=%s",
+        "age=%s stale_upstream=%s dsm=%s midnight=%s",
         valid_t.isoformat(), cur_temp, pred_t3h, pred_t6h, pred_high,
         f"{obs_high:.1f}" if obs_high is not None else "-",
         reassessed, age, ",".join(stale_upstream) or "-",
         f"{dsm['max_f']:.0f}@{dsm['max_time'].astimezone(NY_TZ):%H:%M}" if dsm else "-",
+        f"{midnight:.1f}" if midnight is not None else "-",
     )
 
     return {
@@ -756,6 +786,9 @@ def compute_nowcast() -> dict:
         "obs_high_hourly": obs_high_hourly,
         "obs_dsm": dsm if obs_from_dsm else None,
         "reassessed": reassessed,
+        # Set only when the midnight estimate is what decided the reassessed high.
+        "midnight_floor": midnight if midnight is not None and midnight == reassessed
+        and (obs_high is None or midnight > obs_high) else None,
         "degraded": degraded,
         "stale_upstream": stale_upstream,
         "features": X.iloc[0].to_dict(),
@@ -866,6 +899,8 @@ def build_embed(data: dict) -> discord.Embed:
         if data["obs_high"] is not None and data["obs_high"] > data["pred_high"]
         else ""
     )
+    if data.get("midnight_floor") is not None:
+        obs_note = "\n*(estimated midnight high)*"
     wind_str = (
         f"{_wind_dir(data['cur_drct'])} {data['cur_wind_kt']:.0f} kt"
         if data["cur_wind_kt"] is not None
